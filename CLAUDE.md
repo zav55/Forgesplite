@@ -49,6 +49,9 @@ deno check --no-config supabase/functions/*/index.ts
    `FS_APP_URL` (the Vercel URL), `FS_APP_ORIGINS` (comma list: Vercel URL, http://localhost:5173),
    optional `FS_EMAIL_FROM` (default `Forge Split <split@send.shadowoperator.xyz>`).
    Already set for ForgeOS and reused: `SESSION_SIGNING_SECRET`, `RESEND_API_KEY`.
+   Whop (Phase 2+): `WHOP_FS_API_KEY` (an **account** API key from the Forge business, not the ForgeOS app key),
+   `WHOP_FS_ACCOUNT_ID` (that business's `biz_…` id). Key permissions: affiliate create/update/read,
+   products read/create, payments read (`payment:basic:read`, `payment:dispute:read`), webhooks.
 3. Functions (they check the token themselves, so no Supabase JWT):
    ```bash
    supabase functions deploy fs_session fs_splits fs_invite --no-verify-jwt --project-ref vlemfxzahhvrkegdorpp
@@ -56,6 +59,14 @@ deno check --no-config supabase/functions/*/index.ts
 4. Vercel: new project from this repo, framework Vite, env `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
 5. Supabase Auth → URL configuration: nothing needed (codes, not links).
 
+## Whop (docs.whop.com, never guess endpoints)
+All calls are in `supabase/functions/_shared/fs_whop.ts` and each one is logged in `fs_events`.
+Affiliates are a Legacy-API-only resource (still supported): `POST /affiliates`, `GET|POST /affiliates/{id}/overrides`,
+`PATCH|DELETE /affiliates/{id}/overrides/{override_id}`. Whop has no "archive override": leavers get their override deleted.
+Setup runs automatically when the last person accepts; **Retry** on the status page re-runs it safely (finished people
+are skipped, an existing rev-share override on the product is reused, never duplicated).
+Test on a $1 test product with Zav + one test account before anything real.
+
 ## Phases
-1. Set up + invites (done in this branch). 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button.
+1. Set up + invites. 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button.
 Commit each phase to its own branch and open a PR. Never push to main.

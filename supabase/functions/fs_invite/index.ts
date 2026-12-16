@@ -7,6 +7,9 @@
 //   decline { token }
 
 import { checkInviteToken, db, HttpError, logEvent, serve } from "../_shared/fs_core.ts";
+import { syncSplit } from "../_shared/fs_whop.ts";
+
+declare const EdgeRuntime: { waitUntil(p: Promise<unknown>): void } | undefined;
 
 type Row = {
   id: string; split_id: string; role_label: string; pct: number; status: string;
@@ -64,6 +67,14 @@ serve(async (_req, body) => {
   if (!done?.length) throw new HttpError(409, "This invite was already answered.");
 
   await logEvent({ split_id: split.id, person_id: p.id, actor: "invite-link", action: accepted ? "invite.accepted" : "invite.declined" });
-  // Phase 2 starts the Whop setup here once everyone has accepted.
+  // The last acceptance starts the Whop setup (affiliate + rev-share override for
+  // each person). It runs after we answer, so the person isn't kept waiting.
+  if (accepted) {
+    const { data: rest } = await db().from("fs_split_people").select("status").eq("split_id", split.id).neq("status", "removed");
+    if ((rest || []).length && (rest || []).every((r) => r.status === "accepted")) {
+      const job = syncSplit(split.id, "system").catch((e) => console.error("[fs] sync failed", e));
+      if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(job); else await job;
+    }
+  }
   return { ok: true, state: accepted ? "accepted" : "declined" };
 });
