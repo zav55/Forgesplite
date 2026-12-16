@@ -1,0 +1,61 @@
+# Forge Auto Split — how to run, deploy and test
+
+Read `docs/SPEC.md` first: it is the source of truth. `docs/BUILD_PROMPT.md` has the phases and rules.
+
+## What's where
+- `src/` — the web app (Vite + React + TypeScript). Its own Vercel project. Mobile first.
+- `supabase/functions/fs_*` — edge functions in the shared ForgeOS Supabase project `vlemfxzahhvrkegdorpp`.
+  - `fs_session` — email-code sign-in → ForgeOS session token.
+  - `fs_splits` — owner actions: list, get, save (draft), send invites, resend, reopen (change before live), delete draft.
+  - `fs_invite` — public invite link: view, accept, decline. No login; signed single-use 7-day token.
+- `supabase/functions/_shared/fs_rules.ts` — the split rules, imported by BOTH the app and the functions.
+- `supabase/migrations/` — `fs_*` tables + row-level security.
+
+## Rules that must not break
+- Every new table / function starts with `fs_`. Never touch ForgeOS or Deal Rooms tables or functions.
+- The app never moves money. Never assign Whop team roles. Whop API key only in Supabase secrets.
+- No Whop call until every person has accepted. Log every Whop call in `fs_events`.
+- Design: the Deal Rooms / Forge Creators language in **black and white only** (owner's request, replaces the
+  purple theme in the build prompt). Inter text, Plus Jakarta Sans headings, DM Mono figures, weights ≤ 600,
+  sentence case, hairlines, no gradients/colour. Motion: `page` / `rise` / `pop` curves; honour reduced motion.
+
+## Sign-in (reused from ForgeOS)
+Same as ForgeOS in a browser tab: Supabase Auth emails a 6-digit code; `fs_session` reads the email from the
+Supabase access token and mints a ForgeOS-format token (`b64url(claims).b64url(HMAC-SHA256)`, secret
+`SESSION_SIGNING_SECRET`) stored in `localStorage.forgeos_session_token`. Claims carry `role: "member"` and no
+plan, so the token unlocks nothing in ForgeOS by itself (ForgeOS re-checks plans server-side).
+Owners = rows in `fs_owners`; this also drives RLS.
+
+## Run locally
+```bash
+npm install
+cp .env.example .env.local   # fill in the anon key
+npm run dev                  # http://localhost:5173
+```
+The functions must be deployed (or served with `supabase functions serve`) and `FS_APP_ORIGINS` must include
+`http://localhost:5173`.
+
+## Checks
+```bash
+npm run typecheck && npm run build
+npm test                     # deno test: split rules + session/invite tokens (needs deno)
+deno check --no-config supabase/functions/*/index.ts
+```
+
+## Deploy
+1. Database: run `supabase/migrations/*.sql` in the SQL editor (or `supabase db push`), then
+   `insert into fs_owners(email) values ('<owner email, lowercase>');` once per owner.
+2. Secrets (`supabase secrets set … --project-ref vlemfxzahhvrkegdorpp`):
+   `FS_APP_URL` (the Vercel URL), `FS_APP_ORIGINS` (comma list: Vercel URL, http://localhost:5173),
+   optional `FS_EMAIL_FROM` (default `Forge Split <split@send.shadowoperator.xyz>`).
+   Already set for ForgeOS and reused: `SESSION_SIGNING_SECRET`, `RESEND_API_KEY`.
+3. Functions (they check the token themselves, so no Supabase JWT):
+   ```bash
+   supabase functions deploy fs_session fs_splits fs_invite --no-verify-jwt --project-ref vlemfxzahhvrkegdorpp
+   ```
+4. Vercel: new project from this repo, framework Vite, env `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+5. Supabase Auth → URL configuration: nothing needed (codes, not links).
+
+## Phases
+1. Set up + invites (done in this branch). 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button.
+Commit each phase to its own branch and open a PR. Never push to main.

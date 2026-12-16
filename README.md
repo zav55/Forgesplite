@@ -4,3 +4,4 @@ Set the % for each person on a creator launch once. Everyone accepts by email, t
 
 - Spec: [docs/SPEC.md](docs/SPEC.md)
 - Claude Code build prompt: [docs/BUILD_PROMPT.md](docs/BUILD_PROMPT.md)
+- Run, deploy and test: [CLAUDE.md](CLAUDE.md)
