@@ -46,7 +46,7 @@ deno check --no-config supabase/functions/*/index.ts
 1. Database: run every `supabase/migrations/*.sql` in name order in the SQL editor (or `supabase db push`), then
    `insert into fs_owners(email) values ('<owner email, lowercase>');` once per owner.
 2. Secrets (`supabase secrets set … --project-ref vlemfxzahhvrkegdorpp`):
-   `FS_APP_URL` (the Vercel URL), `FS_APP_ORIGINS` (comma list: Vercel URL, http://localhost:5173),
+   `FS_APP_URL` and `FS_APP_ORIGINS` are optional: they default to https://forgesplite.vercel.app (+ localhost for dev).
    optional `FS_EMAIL_FROM` (default `Forge Split <split@send.shadowoperator.xyz>`).
    Already set for ForgeOS and reused: `SESSION_SIGNING_SECRET`, `RESEND_API_KEY`.
    Whop (Phase 2+): `WHOP_FS_API_KEY` (an **account** API key from the Forge business, not the ForgeOS app key),
