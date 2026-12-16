@@ -80,3 +80,35 @@ Deno.test("Whop 'no account' errors map to the sign-up hint", () => {
   assert(!isNoAccount(new WhopError(500, "Internal error", null)));
   assert(NO_WHOP_ACCOUNT.includes("whop.com"));
 });
+
+import { saleStatus, shareOf, verifyWhopSignature } from "./fs_sales.ts";
+
+Deno.test("Whop webhook signature: matches the docs.whop.com example, rejects tampering and old timestamps", async () => {
+  const secret = "ws_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const id = "msg_bQPHmO2eBnHYtWWuxAN9K3Xd", ts = "1786381404";
+  const body = '{"id":"msg_bQPHmO2eBnHYtWWuxAN9K3Xd","type":"payment.succeeded","api_version":"v1"}';
+  const header = "v1,046B11XXOpx7zrQSTM+XYW8FwYZ+NqHCuvMDAF5Wr/A=";
+  assert(await verifyWhopSignature(secret, id, ts, body, header, 1786381404));
+  assert(await verifyWhopSignature(secret, id, ts, body, "v1,wrong= " + header, 1786381404));
+  assert(!(await verifyWhopSignature(secret, id, ts, body + " ", header, 1786381404)));
+  assert(!(await verifyWhopSignature(secret, id, ts, body, header, 1786381404 + 301)));
+  assert(!(await verifyWhopSignature("", id, ts, body, header, 1786381404)));
+});
+
+Deno.test("sale status from Whop substatus", () => {
+  assertEquals(saleStatus("succeeded"), "paid");
+  assertEquals(saleStatus("partially_refunded"), "paid");
+  assertEquals(saleStatus("refunded"), "refunded");
+  assertEquals(saleStatus("dispute_needs_response"), "disputed");
+  assertEquals(saleStatus("dispute_won"), "paid");
+  assertEquals(saleStatus("dispute_lost"), "refunded");
+});
+
+Deno.test("estimated share: post-fees, minus refunds, uses the % at the time of sale", () => {
+  const sale = { split_id: "s", amount: 100, net_amount: 90, refunded_amount: 0, currency: "usd", status: "paid", shares: { p1: 50, forgeos: 15 } };
+  assertEquals(shareOf(sale, "p1"), 45);
+  assertEquals(shareOf(sale, "forgeos"), 13.5);
+  assertEquals(shareOf(sale, "someone-else"), 0);
+  assertEquals(shareOf({ ...sale, refunded_amount: 50 }, "p1"), 22.5);
+  assertEquals(shareOf({ ...sale, status: "refunded" }, "p1"), 0);
+});

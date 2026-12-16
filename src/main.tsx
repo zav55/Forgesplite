@@ -8,6 +8,7 @@ import SplitsList from "./pages/SplitsList";
 import SetupSplit from "./pages/SetupSplit";
 import SplitStatus from "./pages/SplitStatus";
 import Invite from "./pages/Invite";
+import Earnings from "./pages/Earnings";
 import "./styles.css";
 
 function Signed({ children, owner }: { children: ReactElement; owner?: boolean }) {
@@ -24,6 +25,7 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/login" element={<Login />} />
         <Route path="/invite" element={<Invite />} />
         <Route path="/" element={<Signed><SplitsList /></Signed>} />
+        <Route path="/earnings" element={<Signed><Earnings /></Signed>} />
         <Route path="/new" element={<Signed owner><SetupSplit /></Signed>} />
         <Route path="/splits/:id/edit" element={<Signed owner><SetupSplit /></Signed>} />
         <Route path="/splits/:id" element={<Signed owner><SplitStatus /></Signed>} />

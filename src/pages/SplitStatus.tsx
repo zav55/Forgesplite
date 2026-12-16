@@ -5,7 +5,8 @@ import { STATUS_TEXT, type Person, type Split } from "../lib/types";
 import { Busy, Layout, Notice, Skeleton } from "../components/Layout";
 import { SplitBar } from "../components/SplitBar";
 
-type Data = { split: Split; people: Person[]; sales_total: number };
+type Sale = { whop_payment_id: string; amount: number; currency: string; status: "paid" | "refunded" | "disputed"; refunded_amount: number; paid_at: string };
+type Data = { split: Split; people: Person[]; sales_total: number; sales_count: number; sales: Sale[] };
 
 const ANSWER: Record<Person["status"], string> = {
   draft: "Not invited",
@@ -116,10 +117,25 @@ export default function SplitStatus() {
         </button>
       )}
 
+      <h2>Sales</h2>
       <div className="card row between">
-        <span className="muted">Sales so far</span>
+        <span className="muted">{d.sales_count} {d.sales_count === 1 ? "sale" : "sales"} so far</span>
         <strong className="mono">{money(d.sales_total)}</strong>
       </div>
+      {split.first_sale_at && <p className="hint">Locked since the first sale. Any change needs everyone to accept again.</p>}
+      {d.sales.length > 0 && (
+        <ul className="cards">
+          {d.sales.map((s) => (
+            <li key={s.whop_payment_id} className="card row between">
+              <span className="small muted">{new Date(s.paid_at).toLocaleDateString(undefined, { day: "numeric", month: "short" })}</span>
+              <span className="row gap">
+                {s.status !== "paid" && <span className={`pill ${s.status === "refunded" ? "declined" : "invited"}`}>{s.status === "refunded" ? "Refunded" : "Disputed"}</span>}
+                <span className="mono">{money(Number(s.amount), s.currency)}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
 
       {split.status === "waiting" && (
         <button className="btn ghost" onClick={reopen} disabled={busy === "reopen"}>Change split</button>

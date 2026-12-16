@@ -54,10 +54,15 @@ deno check --no-config supabase/functions/*/index.ts
    products read/create, payments read (`payment:basic:read`, `payment:dispute:read`), webhooks.
 3. Functions (they check the token themselves, so no Supabase JWT):
    ```bash
-   supabase functions deploy fs_session fs_splits fs_invite --no-verify-jwt --project-ref vlemfxzahhvrkegdorpp
+   supabase functions deploy fs_session fs_splits fs_invite fs_earnings fs_whop_webhook --no-verify-jwt --project-ref vlemfxzahhvrkegdorpp
    ```
-4. Vercel: new project from this repo, framework Vite, env `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
-5. Supabase Auth → URL configuration: nothing needed (codes, not links).
+4. Whop webhook (Phase 3): Whop dashboard → Developer → Create webhook, URL
+   `https://vlemfxzahhvrkegdorpp.supabase.co/functions/v1/fs_whop_webhook`, events `payment.succeeded`,
+   `refund.created`, `refund.updated`, `dispute.created`, `dispute.updated`. Copy the `ws_…` secret into
+   `WHOP_FS_WEBHOOK_SECRET`. The function checks the signature, ignores repeats, and reads each payment's current
+   state from Whop, so out-of-order or repeated deliveries are fine.
+5. Vercel: new project from this repo, framework Vite, env `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`.
+6. Supabase Auth → URL configuration: nothing needed (codes, not links).
 
 ## Whop (docs.whop.com, never guess endpoints)
 All calls are in `supabase/functions/_shared/fs_whop.ts` and each one is logged in `fs_events`.
@@ -66,6 +71,12 @@ Affiliates are a Legacy-API-only resource (still supported): `POST /affiliates`,
 Setup runs automatically when the last person accepts; **Retry** on the status page re-runs it safely (finished people
 are skipped, an existing rev-share override on the product is reused, never duplicated).
 Test on a $1 test product with Zav + one test account before anything real.
+
+## Sales and earnings
+`fs_sales` gets one row per Whop payment on a live split's product, with a snapshot of everyone's % at that moment
+(`shares`), so later changes or leavers never rewrite past earnings. Sales before the split is live are not recorded
+(they aren't split). The first sale locks the split. Earnings are ESTIMATES: % × (total less Whop fees) less refunds;
+Whop pays the real amount into each person's Whop balance.
 
 ## Phases
 1. Set up + invites. 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button.
