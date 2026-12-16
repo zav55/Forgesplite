@@ -15,9 +15,11 @@ const SERVICE_KEY = env("SB_SERVICE_ROLE_KEY") || env("SUPABASE_SERVICE_ROLE_KEY
 const SESSION_TTL_SEC = Number(env("SESSION_TTL_SEC") || 7 * 24 * 3600);
 
 // ── HTTP ─────────────────────────────────────────────────────────────────
+// The deployed app (Vercel). FS_APP_URL / FS_APP_ORIGINS override it.
+const DEFAULT_APP_URL = "https://forgesplite.vercel.app";
 // FS_APP_ORIGINS: comma-separated sites allowed to call (the Vercel app + localhost for dev).
 function allowedOrigins(): Set<string> {
-  const list = env("FS_APP_ORIGINS") || "http://localhost:5173";
+  const list = env("FS_APP_ORIGINS") || `${DEFAULT_APP_URL},http://localhost:5173`;
   return new Set(list.split(",").map((s) => s.trim().replace(/\/$/, "")).filter(Boolean));
 }
 
@@ -211,5 +213,5 @@ export function esc(s: string): string {
 }
 
 export function appUrl(): string {
-  return (env("FS_APP_URL") || "http://localhost:5173").replace(/\/$/, "");
+  return (env("FS_APP_URL") || DEFAULT_APP_URL).replace(/\/$/, "");
 }
