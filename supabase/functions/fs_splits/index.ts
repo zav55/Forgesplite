@@ -139,7 +139,10 @@ serve(async (req, body) => {
       salesTotals([split.id]),
       db().from("fs_events").select("actor,action,result,detail,created_at").eq("split_id", split.id).order("created_at", { ascending: false }).limit(30),
     ]);
-    return { split, people, sales_total: totals[split.id] || 0, events: ev.data || [] };
+    const { data: sales } = await db().from("fs_sales").select("whop_payment_id,amount,currency,status,refunded_amount,paid_at")
+      .eq("split_id", split.id).order("paid_at", { ascending: false }).limit(20);
+    const { count } = await db().from("fs_sales").select("id", { count: "exact", head: true }).eq("split_id", split.id).eq("status", "paid");
+    return { split, people, sales_total: totals[split.id] || 0, sales_count: count || 0, sales: sales || [], events: ev.data || [] };
   }
 
   if (action === "save") {
