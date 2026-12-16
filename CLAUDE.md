@@ -43,7 +43,7 @@ deno check --no-config supabase/functions/*/index.ts
 ```
 
 ## Deploy
-1. Database: run `supabase/migrations/*.sql` in the SQL editor (or `supabase db push`), then
+1. Database: run every `supabase/migrations/*.sql` in name order in the SQL editor (or `supabase db push`), then
    `insert into fs_owners(email) values ('<owner email, lowercase>');` once per owner.
 2. Secrets (`supabase secrets set … --project-ref vlemfxzahhvrkegdorpp`):
    `FS_APP_URL` (the Vercel URL), `FS_APP_ORIGINS` (comma list: Vercel URL, http://localhost:5173),
@@ -78,6 +78,16 @@ Test on a $1 test product with Zav + one test account before anything real.
 (they aren't split). The first sale locks the split. Earnings are ESTIMATES: % × (total less Whop fees) less refunds;
 Whop pays the real amount into each person's Whop balance.
 
+## Changes and leavers (Phase 4)
+- **Change split** (live split): owner proposes new % / people. Everyone in the new version gets an email and must accept.
+  Whop keeps the old terms until they all have; then overrides are PATCHed (new %), created (new people) or DELETEd
+  (people dropped). Retry finishes a half-applied change. Cancel works until everyone has accepted.
+- **Left the community**: deletes that person's override (their future share stops), marks them removed, and their %
+  goes back to ForgeOS. Nobody else's % changes, so nobody else needs to re-accept. Past sales keep their snapshot,
+  so past earnings stay.
+- **Deal Rooms**: `src/components/rooms/room-details.tsx` in zav55/Meeting-room-for-Forge-OS has a "Set up split" action
+  (ForgeOS admins only) that opens `<FORGE_SPLIT_URL>/new?deal_id=<room id>`; set `NEXT_PUBLIC_FORGE_SPLIT_URL` there.
+
 ## Phases
-1. Set up + invites. 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button.
+1. Set up + invites. 2. Whop sync. 3. Sales + earnings. 4. Changes, leavers, Deal Rooms button. (All built.)
 Commit each phase to its own branch and open a PR. Never push to main.

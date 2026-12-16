@@ -115,6 +115,7 @@ input:disabled { opacity: 0.55; }
 a.card:hover { border-color: var(--line2); background: var(--surface2); }
 a.card:active { transform: scale(0.985); }
 .cards .card { margin: 0; }
+.card.row { flex-direction: row; align-items: center; }
 .card strong { font-weight: 600; }
 
 /* Status pills: filled white = done, outlined = in progress, dashed = needs you. */

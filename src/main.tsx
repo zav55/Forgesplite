@@ -28,6 +28,7 @@ createRoot(document.getElementById("root")!).render(
         <Route path="/earnings" element={<Signed><Earnings /></Signed>} />
         <Route path="/new" element={<Signed owner><SetupSplit /></Signed>} />
         <Route path="/splits/:id/edit" element={<Signed owner><SetupSplit /></Signed>} />
+        <Route path="/splits/:id/change" element={<Signed owner><SetupSplit mode="change" /></Signed>} />
         <Route path="/splits/:id" element={<Signed owner><SplitStatus /></Signed>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
