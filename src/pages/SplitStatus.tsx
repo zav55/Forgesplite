@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { call, money } from "../lib/api";
 import { STATUS_TEXT, type Person, type Split } from "../lib/types";
-import { Layout, Notice, Skeleton } from "../components/Layout";
+import { Busy, Layout, Notice, Skeleton } from "../components/Layout";
 import { SplitBar } from "../components/SplitBar";
 
 type Data = { split: Split; people: Person[]; sales_total: number };
@@ -46,6 +46,15 @@ export default function SplitStatus() {
     catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
   }
 
+  async function sync() {
+    setBusy("sync"); setMsg(""); setErr("");
+    try {
+      const r = await call<{ ok: boolean; message: string }>("fs_splits", { action: "sync", id });
+      (r.ok ? setMsg : setErr)(r.message);
+      load();
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  }
+
   async function reopen() {
     if (!confirm("Change this split? Every invite is cancelled and everyone accepts the new version again.")) return;
     setBusy("reopen");
@@ -57,6 +66,7 @@ export default function SplitStatus() {
   const { split, people } = d;
   const live = people.filter((p) => p.status !== "removed");
   const allIn = live.length > 0 && live.every((p) => p.status === "accepted");
+  const needsWhop = allIn && ["waiting", "active", "locked"].includes(split.status) && live.some((p) => p.whop_status !== "done");
   const expired = (p: Person) => p.status === "invited" && !!p.invite_expires_at && new Date(p.invite_expires_at) < new Date();
 
   return (
@@ -71,7 +81,7 @@ export default function SplitStatus() {
 
       {split.status === "waiting" && (
         allIn
-          ? <Notice kind="ok">Everyone accepted. Whop setup comes next (Phase 2).</Notice>
+          ? <Notice kind="ok">Everyone accepted. Setting them up on Whop…</Notice>
           : <Notice>Waiting for everyone to accept. Nothing is set up on Whop until they all do.</Notice>
       )}
       {msg && <Notice kind="ok">{msg}</Notice>}
@@ -94,10 +104,17 @@ export default function SplitStatus() {
               )}
             </div>
             {p.invite_email_error && <div className="bad small">Email didn't send. Tap Resend invite.</div>}
+            {p.whop_status === "failed" && p.whop_error && <div className="small">{p.whop_error}</div>}
             {p.status === "declined" && <div className="muted small">Declined. Tap “Change split” to adjust and re-invite.</div>}
           </li>
         ))}
       </ul>
+
+      {needsWhop && (
+        <button className="btn" onClick={sync} disabled={busy === "sync"}>
+          <Busy on={busy === "sync"}>{live.some((p) => p.whop_status === "failed") ? "Retry Whop setup" : "Set up on Whop"}</Busy>
+        </button>
+      )}
 
       <div className="card row between">
         <span className="muted">Sales so far</span>

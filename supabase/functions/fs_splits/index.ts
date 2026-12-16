@@ -8,6 +8,9 @@
 //   resend  { person_id }        → fresh 7-day link for someone who hasn't answered
 //   reopen  { id }               → waiting → draft (all invites are cancelled; everyone re-accepts later)
 //   delete  { id }               → remove a draft
+//   sync    { id }               → (Phase 2) set everyone up on Whop / Retry failed people
+//   products                     → (Phase 2) the business's Whop products, to pick one
+//   create_product { title }     → (Phase 2) make a new Whop product for this launch
 
 import {
   appUrl, db, esc, HttpError, logEvent, mintInviteToken, requireOwner, sendEmail, serve,
@@ -15,6 +18,8 @@ import {
 import {
   forgeosPct, INVITE_TTL_DAYS, isRole, labelFor, normEmail, type PersonInput, splitProblems,
 } from "../_shared/fs_rules.ts";
+import { env } from "../_shared/fs_core.ts";
+import { syncSplit, whop, WhopError, whopConfigured } from "../_shared/fs_whop.ts";
 
 type Split = {
   id: string; deal_id: string | null; whop_product_id: string; product_name: string; status: string;
@@ -242,6 +247,36 @@ serve(async (req, body) => {
     const { error } = await db().from("fs_splits").delete().eq("id", split.id);
     if (error) throw error;
     return { ok: true };
+  }
+
+  if (action === "sync") {
+    const id = String(body.id || "");
+    await loadSplit(id);
+    return await syncSplit(id, me);
+  }
+
+  if (action === "products") {
+    if (!whopConfigured()) return { products: [], configured: false };
+    try {
+      const out = await whop("GET", `/products?account_id=${encodeURIComponent(env("WHOP_FS_ACCOUNT_ID"))}&first=100`, null, { actor: me, action: "whop.products.list" });
+      // deno-lint-ignore no-explicit-any
+      const products = (out?.data || []).map((p: any) => ({ id: String(p.id), title: String(p.title || p.id) }));
+      return { products, configured: true };
+    } catch (e) {
+      throw new HttpError(502, e instanceof WhopError ? `Whop: ${e.message}` : "Couldn't load your Whop products.");
+    }
+  }
+
+  if (action === "create_product") {
+    const title = String(body.title || "").trim().slice(0, 80);
+    if (!title) throw new HttpError(400, "Give the product a name.");
+    if (!whopConfigured()) throw new HttpError(503, "Whop isn't connected yet.");
+    try {
+      const p = await whop("POST", "/products", { account_id: env("WHOP_FS_ACCOUNT_ID"), title }, { actor: me, action: "whop.product.create" });
+      return { product: { id: String(p.id), title: String(p.title || title) } };
+    } catch (e) {
+      throw new HttpError(502, e instanceof WhopError ? `Whop: ${e.message}` : "Couldn't create the product.");
+    }
   }
 
   throw new HttpError(400, "Unknown action.");

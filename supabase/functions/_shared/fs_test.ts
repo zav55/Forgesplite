@@ -70,3 +70,13 @@ Deno.test("invite token: signed, hash matches, tamper fails", async () => {
   assertEquals(await checkInviteToken(`${parts[0]}.${parts[1]}x.${parts[2]}`), null);
   assertEquals(await checkInviteToken("nope"), null);
 });
+
+import { isNoAccount, NO_WHOP_ACCOUNT, WhopError } from "./fs_whop.ts";
+
+Deno.test("Whop 'no account' errors map to the sign-up hint", () => {
+  assert(isNoAccount(new WhopError(404, "User not found", null)));
+  assert(isNoAccount(new WhopError(422, "Invalid user_identifier", "parameter_invalid")));
+  assert(!isNoAccount(new WhopError(401, "Unauthorized", null)));
+  assert(!isNoAccount(new WhopError(500, "Internal error", null)));
+  assert(NO_WHOP_ACCOUNT.includes("whop.com"));
+});

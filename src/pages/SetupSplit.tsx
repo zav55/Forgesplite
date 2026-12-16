@@ -4,6 +4,7 @@ import { call } from "../lib/api";
 import type { Person, Split } from "../lib/types";
 import { Busy, Layout, Notice, Skeleton } from "../components/Layout";
 import { SplitBar } from "../components/SplitBar";
+import { ProductPicker } from "../components/ProductPicker";
 import {
   forgeosPct, labelFor, MAX_PEOPLE, MAX_PERSON_PCT, MIN_PERSON_PCT, ROLES, splitProblems,
 } from "../../supabase/functions/_shared/fs_rules.ts";
@@ -88,14 +89,7 @@ export default function SetupSplit() {
 
       <section className="stack">
         <h2>1 · Product</h2>
-        <label>
-          Whop product ID
-          <input value={productId} onChange={(e) => setProductId(e.target.value.trim())} placeholder="prod_…" autoCapitalize="off" spellCheck={false} />
-        </label>
-        <label>
-          Product name (shown in the invite)
-          <input value={productName} onChange={(e) => setProductName(e.target.value)} placeholder="e.g. Maya's Glow Course" maxLength={120} />
-        </label>
+        <ProductPicker id={productId} name={productName} onChange={(i, n) => { setProductId(i); setProductName(n); }} />
         <p className="hint">Sell only through this product's Whop checkout link. Sales elsewhere, or before the split is live, aren't split.</p>
       </section>
 
