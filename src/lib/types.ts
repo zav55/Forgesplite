@@ -10,6 +10,7 @@ export type Split = {
   created_at: string;
   invites_sent_at: string | null;
   first_sale_at: string | null;
+  next_forgeos_pct: number | null;
 };
 
 export type SplitRow = Split & { people: number; accepted: number; declined: number; sales_total: number };
@@ -29,6 +30,10 @@ export type Person = {
   declined_at: string | null;
   whop_status: "not_started" | "pending" | "done" | "failed" | "archived";
   whop_error: string | null;
+  next_pct: number | null;
+  change: "add" | "update" | "keep" | "remove" | null;
+  change_answer: "invited" | "accepted" | "declined" | null;
+  removed_at: string | null;
 };
 
 export const STATUS_TEXT: Record<SplitStatus, string> = {

@@ -126,6 +126,7 @@ async function setUpPerson(splitId: string, productId: string, p: PersonRow, act
 export async function syncSplit(splitId: string, actor: string): Promise<{ ok: boolean; message: string }> {
   const { data: split } = await db().from("fs_splits").select("id,status,whop_product_id").eq("id", splitId).maybeSingle();
   if (!split) return { ok: false, message: "Split not found." };
+  if (split.status === "changing") return await applyChange(splitId, actor);
   if (!["waiting", "active", "locked"].includes(split.status)) return { ok: false, message: "This split isn't ready for Whop setup." };
   const { data: rows } = await db().from("fs_split_people")
     .select("id,email,pct,status,whop_affiliate_id,whop_override_id,whop_status").eq("split_id", splitId).neq("status", "removed");
@@ -151,3 +152,79 @@ export async function syncSplit(splitId: string, actor: string): Promise<{ ok: b
 }
 
 export { setUpPerson };
+
+// ── Phase 4: changes and leavers ─────────────────────────────────────────────
+
+type ChangeRow = PersonRow & { change: string | null; next_pct: number | null; change_answer: string | null };
+
+/**
+ * Apply an accepted change on Whop: update changed %, add new people, delete the
+ * override of anyone dropped. Runs only when every person in the new version has
+ * accepted. Safe to run again (Retry): people already applied have no `change`.
+ */
+export async function applyChange(splitId: string, actor: string): Promise<{ ok: boolean; message: string }> {
+  const { data: split } = await db().from("fs_splits").select("id,status,whop_product_id,first_sale_at,next_forgeos_pct").eq("id", splitId).maybeSingle();
+  if (!split || split.status !== "changing") return { ok: false, message: "No change is waiting on this split." };
+  const { data: rows } = await db().from("fs_split_people")
+    .select("id,email,pct,status,whop_affiliate_id,whop_override_id,whop_status,change,next_pct,change_answer")
+    .eq("split_id", splitId).not("change", "is", null);
+  const people = (rows || []) as ChangeRow[];
+  const voters = people.filter((p) => p.change !== "remove");
+  if (voters.some((p) => p.change_answer !== "accepted")) {
+    return { ok: false, message: "Everyone has to accept the change before anything changes on Whop." };
+  }
+  if (!whopConfigured()) return { ok: false, message: "Whop isn't connected yet." };
+
+  for (const p of people) {
+    const ctx = { split_id: splitId, person_id: p.id, actor };
+    const save = (f: Record<string, unknown>) => db().from("fs_split_people").update(f).eq("id", p.id);
+    try {
+      if (p.change === "keep") {
+        await save({ change: null, next_pct: null, change_answer: null });
+      } else if (p.change === "update") {
+        const pct = p.next_pct ?? p.pct;
+        if (p.whop_affiliate_id && p.whop_override_id) {
+          await whop("PATCH", `/affiliates/${p.whop_affiliate_id}/overrides/${p.whop_override_id}`, {
+            commission_type: "percentage", commission_value: pct, revenue_basis: "post_fees",
+          }, { ...ctx, action: "whop.override.update" });
+          await save({ pct, change: null, next_pct: null, change_answer: null, whop_status: "done", whop_error: null });
+        } else {
+          // No override yet (an earlier setup failed): create it at the new %.
+          await save({ pct });
+          await setUpPerson(splitId, split.whop_product_id, { ...p, pct }, actor, pct);
+          const { data: after } = await db().from("fs_split_people").select("whop_status").eq("id", p.id).single();
+          if (after?.whop_status === "done") await save({ change: null, next_pct: null, change_answer: null });
+        }
+      } else if (p.change === "add") {
+        const pct = p.next_pct ?? p.pct;
+        await save({ pct, status: "accepted", whop_override_id: null });
+        await setUpPerson(splitId, split.whop_product_id, { ...p, pct, whop_override_id: null }, actor, pct);
+        const { data: after } = await db().from("fs_split_people").select("whop_status").eq("id", p.id).single();
+        if (after?.whop_status === "done") await save({ change: null, next_pct: null, change_answer: null, removed_at: null });
+      } else if (p.change === "remove") {
+        await stopOverride(splitId, p, actor);
+        await save({ status: "removed", removed_at: new Date().toISOString(), whop_status: "archived", change: null, next_pct: null, change_answer: null, whop_error: null });
+      }
+    } catch (e) {
+      await save({ whop_status: "failed", whop_error: friendly(e) });
+    }
+  }
+
+  const { data: left } = await db().from("fs_split_people").select("id").eq("split_id", splitId).not("change", "is", null);
+  if ((left || []).length) return { ok: false, message: "Some changes couldn't be made on Whop. Check below and tap Retry." };
+  await db().from("fs_splits").update({
+    status: split.first_sale_at ? "locked" : "active", forgeos_pct: split.next_forgeos_pct, next_forgeos_pct: null, updated_at: new Date().toISOString(),
+  }).eq("id", splitId);
+  await logEvent({ split_id: splitId, actor, action: "change.applied", detail: { forgeos_pct: split.next_forgeos_pct } });
+  return { ok: true, message: "The change is live on Whop." };
+}
+
+/** Delete a person's rev-share override so their future share stops. Past sales are untouched. */
+export async function stopOverride(splitId: string, p: { id: string; whop_affiliate_id: string | null; whop_override_id: string | null }, actor: string) {
+  if (!p.whop_affiliate_id || !p.whop_override_id) return;
+  try {
+    await whop("DELETE", `/affiliates/${p.whop_affiliate_id}/overrides/${p.whop_override_id}`, null, { split_id: splitId, person_id: p.id, actor, action: "whop.override.delete" });
+  } catch (e) {
+    if (!(e instanceof WhopError && e.status === 404)) throw e; // already gone is fine
+  }
+}

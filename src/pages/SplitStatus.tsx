@@ -63,12 +63,44 @@ export default function SplitStatus() {
     catch (e) { setErr((e as Error).message); setBusy(""); }
   }
 
+  async function cancelChange() {
+    if (!confirm("Cancel this change? The current split stays as it is.")) return;
+    setBusy("cancel"); setErr("");
+    try { await call("fs_splits", { action: "cancel_change", id }); setMsg("Change cancelled."); load(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  }
+
+  async function removePerson(p: Person) {
+    if (!confirm(`${p.role_label} (${p.email}) left the community?\n\nTheir share on Whop stops now. What they've earned so far stays theirs. Their ${p.pct}% goes back to ForgeOS.`)) return;
+    setBusy(p.id); setErr(""); setMsg("");
+    try { await call("fs_splits", { action: "remove_person", person_id: p.id }); setMsg(`${p.role_label} removed. Their future share has stopped.`); load(); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(""); }
+  }
+
   if (!d) return <Layout back="/">{err ? <Notice kind="error">{err}</Notice> : <Skeleton />}</Layout>;
   const { split, people } = d;
-  const live = people.filter((p) => p.status !== "removed");
-  const allIn = live.length > 0 && live.every((p) => p.status === "accepted");
-  const needsWhop = allIn && ["waiting", "active", "locked"].includes(split.status) && live.some((p) => p.whop_status !== "done");
-  const expired = (p: Person) => p.status === "invited" && !!p.invite_expires_at && new Date(p.invite_expires_at) < new Date();
+  const changing = split.status === "changing";
+  const isLive = split.status === "active" || split.status === "locked";
+  const removed = people.filter((p) => p.status === "removed" && !p.change);
+  // While a change is pending, show everyone involved in it (incl. people being added or dropped).
+  const live = people.filter((p) => (changing ? p.status === "accepted" || !!p.change : p.status !== "removed"));
+  const allIn = !changing && live.length > 0 && live.every((p) => p.status === "accepted");
+  const voters = live.filter((p) => p.change && p.change !== "remove");
+  const changeAllIn = changing && voters.length > 0 && voters.every((p) => p.change_answer === "accepted");
+  const needsWhop = (allIn && ["waiting", "active", "locked"].includes(split.status) && live.some((p) => p.whop_status !== "done")) || changeAllIn;
+  const expired = (p: Person) => !!p.invite_expires_at && new Date(p.invite_expires_at) < new Date() &&
+    (changing ? p.change_answer === "invited" : p.status === "invited");
+  const nextShares = live.filter((p) => p.change && p.change !== "remove").map((p) => ({ label: p.role_label, pct: p.next_pct ?? p.pct }));
+
+  const pill = (p: Person) => {
+    if (expired(p)) return <span className="pill declined">Link expired</span>;
+    if (changing && p.change === "remove") return <span className="pill ended">Leaving</span>;
+    if (changing && p.change_answer) {
+      const t = { invited: "Waiting", accepted: "Accepted", declined: "Declined" }[p.change_answer];
+      return <span className={`pill ${p.change_answer}`}>{t}</span>;
+    }
+    return <span className={`pill ${p.status}`}>{ANSWER[p.status]}</span>;
+  };
 
   return (
     <Layout back="/">
@@ -76,9 +108,21 @@ export default function SplitStatus() {
         <h1>{split.product_name}</h1>
         <span className={`pill ${split.status}`}>{STATUS_TEXT[split.status]}</span>
       </div>
-      <p className="muted small">{split.whop_product_id}{split.deal_id ? ` · deal ${split.deal_id}` : ""}</p>
+      <p className="muted small mono">{split.whop_product_id}{split.deal_id ? ` · deal ${split.deal_id}` : ""}</p>
 
-      <SplitBar shares={live.map((p) => ({ label: p.role_label, pct: p.pct }))} forgeos={split.forgeos_pct} />
+      {changing ? (
+        <>
+          <h2>Now on Whop</h2>
+          <SplitBar shares={people.filter((p) => p.status === "accepted" && p.change !== "add").map((p) => ({ label: p.role_label, pct: p.pct }))} forgeos={split.forgeos_pct} />
+          <h2>Proposed</h2>
+          <SplitBar shares={nextShares} forgeos={split.next_forgeos_pct ?? split.forgeos_pct} />
+          {changeAllIn
+            ? <Notice kind="ok">Everyone accepted the change. Updating Whop…</Notice>
+            : <Notice>Waiting for everyone to accept the change. Whop keeps the current split until they all do.</Notice>}
+        </>
+      ) : (
+        <SplitBar shares={live.map((p) => ({ label: p.role_label, pct: p.pct }))} forgeos={split.forgeos_pct} />
+      )}
 
       {split.status === "waiting" && (
         allIn
@@ -92,29 +136,43 @@ export default function SplitStatus() {
         {live.map((p) => (
           <li key={p.id} className="card">
             <div className="row between">
-              <strong>{p.role_label} · {p.pct}%</strong>
-              <span className={`pill ${expired(p) ? "declined" : p.status}`}>{expired(p) ? "Link expired" : ANSWER[p.status]}</span>
+              <strong>
+                {p.role_label} · <span className="mono">{p.change === "add" ? `${p.next_pct ?? p.pct}%` : `${p.pct}%`}</span>
+                {changing && p.change === "update" && <> → <span className="mono">{p.next_pct}%</span></>}
+                {changing && p.change === "add" && <span className="muted small"> (new)</span>}
+              </strong>
+              {pill(p)}
             </div>
             <div className="muted small">{p.email}</div>
             <div className="row between small">
               <span className="muted">Whop: {WHOP[p.whop_status]}</span>
-              {split.status === "waiting" && p.status === "invited" && (
+              {((split.status === "waiting" && p.status === "invited") || (changing && p.change_answer === "invited")) && (
                 <button className="link" onClick={() => resend(p)} disabled={busy === p.id}>
                   {busy === p.id ? "Sending…" : "Resend invite"}
+                </button>
+              )}
+              {isLive && p.status === "accepted" && (
+                <button className="link danger" onClick={() => removePerson(p)} disabled={busy === p.id}>
+                  {busy === p.id ? "Removing…" : "Left the community"}
                 </button>
               )}
             </div>
             {p.invite_email_error && <div className="bad small">Email didn't send. Tap Resend invite.</div>}
             {p.whop_status === "failed" && p.whop_error && <div className="small">{p.whop_error}</div>}
-            {p.status === "declined" && <div className="muted small">Declined. Tap “Change split” to adjust and re-invite.</div>}
+            {!changing && p.status === "declined" && <div className="muted small">Declined. Tap “Change split” to adjust and re-invite.</div>}
+            {changing && p.change_answer === "declined" && <div className="muted small">Declined the change. Cancel it, then propose a new one.</div>}
           </li>
         ))}
       </ul>
 
       {needsWhop && (
         <button className="btn" onClick={sync} disabled={busy === "sync"}>
-          <Busy on={busy === "sync"}>{live.some((p) => p.whop_status === "failed") ? "Retry Whop setup" : "Set up on Whop"}</Busy>
+          <Busy on={busy === "sync"}>{live.some((p) => p.whop_status === "failed") ? "Retry on Whop" : changing ? "Update Whop" : "Set up on Whop"}</Busy>
         </button>
+      )}
+      {isLive && <Link to={`/splits/${id}/change`} className="btn ghost">Change split</Link>}
+      {changing && !changeAllIn && (
+        <button className="btn ghost" onClick={cancelChange} disabled={busy === "cancel"}>Cancel change</button>
       )}
 
       <h2>Sales</h2>
@@ -135,6 +193,21 @@ export default function SplitStatus() {
             </li>
           ))}
         </ul>
+      )}
+
+      {removed.length > 0 && (
+        <>
+          <h2>Left</h2>
+          <ul className="cards">
+            {removed.map((p) => (
+              <li key={p.id} className="card row between">
+                <span className="small">{p.role_label} · <span className="muted">{p.email}</span></span>
+                <span className="pill ended">Share stopped</span>
+              </li>
+            ))}
+          </ul>
+          <p className="hint">Their past earnings stay theirs.</p>
+        </>
       )}
 
       {split.status === "waiting" && (

@@ -10,6 +10,8 @@ type View = {
   forgeos_pct: number;
   everyone: { role_label: string; pct: number; you: boolean }[];
   state: "open" | "accepted" | "declined" | "expired" | "closed";
+  is_change?: boolean;
+  was_pct?: number | null;
 };
 
 // The token lives in the #hash so it never reaches a server log or a Referer.
@@ -42,13 +44,13 @@ export default function Invite() {
 
   return (
     <Layout>
-      <p className="muted small">You're invited to a revenue split</p>
+      <p className="muted small">{v.is_change ? "The revenue split is changing" : "You're invited to a revenue split"}</p>
       <h1>{v.product_name}</h1>
       <div className="hero">
         <span className="muted">Your role</span>
         <strong>{v.role_label}</strong>
         <span className="big">{v.pct}%</span>
-        <span className="muted small">of every sale</span>
+        <span className="muted small">{v.was_pct != null && v.was_pct !== v.pct ? `of every sale (was ${v.was_pct}%)` : "of every sale"}</span>
       </div>
 
       <h2>Everyone's share</h2>
@@ -71,7 +73,8 @@ export default function Invite() {
           <button className="btn ghost" onClick={() => answer("decline")} disabled={busy}>Decline</button>
         </div>
       )}
-      {v.state === "accepted" && <Notice kind="ok">You accepted. Your share starts once everyone has accepted and the split is live on Whop.</Notice>}
+      {v.is_change && v.state === "open" && <p className="hint">Nothing changes until everyone accepts. Until then, the current split keeps running.</p>}
+      {v.state === "accepted" && <Notice kind="ok">{v.is_change ? "You accepted. The new split starts once everyone has accepted." : "You accepted. Your share starts once everyone has accepted and the split is live on Whop."}</Notice>}
       {v.state === "declined" && <Notice>You declined this split. If that was a mistake, ask Zav to send a new invite.</Notice>}
       {v.state === "expired" && <Notice kind="error">This invite expired. Ask Zav for a new link.</Notice>}
       {v.state === "closed" && <Notice>This split changed. Watch for a new invite email.</Notice>}

@@ -11,6 +11,10 @@
 //   sync    { id }               → (Phase 2) set everyone up on Whop / Retry failed people
 //   products                     → (Phase 2) the business's Whop products, to pick one
 //   create_product { title }     → (Phase 2) make a new Whop product for this launch
+//   propose_change { id, people[] } → (Phase 4) new % / people for a LIVE split; everyone re-accepts,
+//                                      Whop keeps the old terms until they all have
+//   cancel_change  { id }        → (Phase 4) drop a change nobody has finished accepting
+//   remove_person  { person_id } → (Phase 4) someone left: delete their override, past earnings stay
 
 import {
   appUrl, db, esc, HttpError, logEvent, mintInviteToken, requireOwner, sendEmail, serve,
@@ -19,21 +23,24 @@ import {
   forgeosPct, INVITE_TTL_DAYS, isRole, labelFor, normEmail, type PersonInput, splitProblems,
 } from "../_shared/fs_rules.ts";
 import { env } from "../_shared/fs_core.ts";
-import { syncSplit, whop, WhopError, whopConfigured } from "../_shared/fs_whop.ts";
+import { stopOverride, syncSplit, whop, WhopError, whopConfigured } from "../_shared/fs_whop.ts";
 
 type Split = {
   id: string; deal_id: string | null; whop_product_id: string; product_name: string; status: string;
   forgeos_pct: number; created_at: string; invites_sent_at: string | null; first_sale_at: string | null;
+  next_forgeos_pct: number | null;
 };
 type Person = {
   id: string; split_id: string; position: number; role: string; role_label: string; email: string; pct: number;
   status: string; invite_expires_at: string | null; invited_at: string | null; invite_used_at: string | null;
   invite_email_error: string | null; accepted_at: string | null; declined_at: string | null;
   whop_status: string; whop_error: string | null;
+  whop_affiliate_id: string | null; whop_override_id: string | null;
+  next_pct: number | null; change: string | null; change_answer: string | null; removed_at: string | null;
 };
 
 const PERSON_COLS =
-  "id,split_id,position,role,role_label,email,pct,status,invite_expires_at,invited_at,invite_used_at,invite_email_error,accepted_at,declined_at,whop_status,whop_error";
+  "id,split_id,position,role,role_label,email,pct,status,invite_expires_at,invited_at,invite_used_at,invite_email_error,accepted_at,declined_at,whop_status,whop_error,whop_affiliate_id,whop_override_id,next_pct,change,change_answer,removed_at";
 
 async function loadSplit(id: string): Promise<Split> {
   const { data, error } = await db().from("fs_splits").select("*").eq("id", id).maybeSingle();
@@ -57,11 +64,18 @@ async function salesTotals(ids: string[]): Promise<Record<string, number>> {
   return out;
 }
 
-function inviteEmail(split: Split, p: Person, all: Person[], link: string) {
-  const others = all.map((x) => `${x.role_label}: ${x.pct}%`).concat(`ForgeOS: ${split.forgeos_pct}%`);
-  const subject = `You're invited: ${p.pct}% of ${split.product_name}`;
+function inviteEmail(split: Split, person: Person, all: Person[], link: string, isChange: boolean) {
+  // For a change, show everyone's NEW % (people being dropped aren't listed).
+  const view = (x: Person) => ({ ...x, pct: isChange ? (x.next_pct ?? x.pct) : x.pct });
+  const p = view(person);
+  const list = isChange ? all.filter((x) => x.change && x.change !== "remove") : all.filter((x) => x.status !== "removed");
+  const forgeos = isChange ? (split.next_forgeos_pct ?? split.forgeos_pct) : split.forgeos_pct;
+  const others = list.map(view).map((x) => `${x.role_label}: ${x.pct}%`).concat(`ForgeOS: ${forgeos}%`);
+  const subject = isChange ? `Split update: ${p.pct}% of ${split.product_name}. Please accept` : `You're invited: ${p.pct}% of ${split.product_name}`;
   const text = [
-    `You've been added to the revenue split for "${split.product_name}" as ${p.role_label} with ${p.pct}% of every sale.`,
+    isChange
+      ? `The revenue split for "${split.product_name}" is changing. Your new share as ${p.role_label}: ${p.pct}% of every sale. Nothing changes until everyone accepts.`
+      : `You've been added to the revenue split for "${split.product_name}" as ${p.role_label} with ${p.pct}% of every sale.`,
     ``,
     `The full split: ${others.join(", ")}.`,
     ``,
@@ -75,7 +89,7 @@ function inviteEmail(split: Split, p: Person, all: Person[], link: string) {
 <div style="max-width:480px;margin:0 auto;padding:32px 20px">
 <p style="font-size:13px;color:#a3a3a3;margin:0 0 8px">Forge Auto Split</p>
 <h1 style="font-size:22px;font-weight:600;margin:0 0 12px">${esc(p.pct + "%")} of ${esc(split.product_name)}</h1>
-<p style="font-size:15px;line-height:1.5;margin:0 0 12px">You've been added as <b>${esc(p.role_label)}</b>. Whop splits every sale automatically and puts your share in your Whop balance.</p>
+<p style="font-size:15px;line-height:1.5;margin:0 0 12px">${isChange ? `The split is changing. Your new share as <b>${esc(p.role_label)}</b> is above. Nothing changes until everyone accepts.` : `You've been added as <b>${esc(p.role_label)}</b>. Whop splits every sale automatically and puts your share in your Whop balance.`}</p>
 <ul style="font-size:14px;color:#d4d4d4;padding-left:18px;margin:0 0 20px">${rows}</ul>
 <a href="${esc(link)}" style="display:inline-block;background:#ffffff;color:#000000;text-decoration:none;font-weight:600;padding:13px 24px;border-radius:999px">Review and accept</a>
 <p style="font-size:13px;color:#a3a3a3;line-height:1.5;margin:20px 0 0">You need a Whop account with ${esc(p.email)}. The link works once and expires in ${INVITE_TTL_DAYS} days.</p>
@@ -84,17 +98,20 @@ function inviteEmail(split: Split, p: Person, all: Person[], link: string) {
 }
 
 /** New token + email for one person. Records any email failure on the row. */
-async function invitePerson(split: Split, p: Person, all: Person[], actor: string) {
+async function invitePerson(split: Split, p: Person, all: Person[], actor: string, isChange = false) {
   const { token, hash } = await mintInviteToken(p.id);
   const expires = new Date(Date.now() + INVITE_TTL_DAYS * 86400_000).toISOString();
   const now = new Date().toISOString();
-  const { error } = await db().from("fs_split_people").update({
-    status: "invited", invite_token_hash: hash, invite_expires_at: expires, invited_at: now,
-    invite_used_at: null, invite_email_error: null, accepted_at: null, declined_at: null,
-  }).eq("id", p.id);
+  const tokenFields = { invite_token_hash: hash, invite_expires_at: expires, invited_at: now, invite_used_at: null, invite_email_error: null };
+  // A change keeps people who are already live as "accepted" (their current share
+  // keeps running); only their answer to the change is reset.
+  const fields = isChange
+    ? { ...tokenFields, change_answer: "invited", ...(p.change === "add" ? { status: "invited", accepted_at: null, declined_at: null } : {}) }
+    : { ...tokenFields, status: "invited", accepted_at: null, declined_at: null };
+  const { error } = await db().from("fs_split_people").update(fields).eq("id", p.id);
   if (error) throw error;
   const link = `${appUrl()}/invite#t=${encodeURIComponent(token)}`;
-  const m = inviteEmail(split, p, all, link);
+  const m = inviteEmail(split, p, all, link, isChange);
   try {
     await sendEmail(p.email, m.subject, m.html, m.text);
     await logEvent({ split_id: split.id, person_id: p.id, actor, action: "invite.emailed", detail: { email: p.email, expires } });
@@ -222,6 +239,11 @@ serve(async (req, body) => {
     const { data: p } = await db().from("fs_split_people").select(PERSON_COLS).eq("id", String(body.person_id || "")).maybeSingle();
     if (!p) throw new HttpError(404, "Person not found.");
     const split = await loadSplit(p.split_id);
+    if (split.status === "changing") {
+      if (p.change_answer !== "invited") throw new HttpError(409, "They've already answered.");
+      await invitePerson(split, p as Person, await loadPeople(split.id), me, true);
+      return { ok: true };
+    }
     if (split.status !== "waiting") throw new HttpError(409, "This split isn't waiting for answers.");
     if (p.status !== "invited") throw new HttpError(409, "They've already answered.");
     await invitePerson(split, p as Person, await loadPeople(split.id), me);
@@ -280,6 +302,110 @@ serve(async (req, body) => {
     } catch (e) {
       throw new HttpError(502, e instanceof WhopError ? `Whop: ${e.message}` : "Couldn't create the product.");
     }
+  }
+
+  if (action === "propose_change") {
+    const split = await loadSplit(String(body.id || ""));
+    if (!["active", "locked"].includes(split.status)) throw new HttpError(409, "Only a live split can be changed this way.");
+    const current = (await loadPeople(split.id));
+    const live = current.filter((p) => p.status === "accepted");
+    const raw = Array.isArray(body.people) ? body.people as Record<string, unknown>[] : [];
+    const proposed = raw.map((p) => ({
+      role: String(p.role || ""), role_label: String(p.role_label || "").trim().slice(0, 40),
+      email: normEmail(String(p.email || "")), pct: Math.round(Number(p.pct)),
+    }));
+    const problems = splitProblems(split, proposed);
+    if (problems.length) throw new HttpError(400, problems[0]);
+    const { data: owners } = await db().from("fs_owners").select("email");
+    if (proposed.some((p) => p.email === me || (owners || []).some((o) => o.email === p.email))) {
+      throw new HttpError(400, "Owners don't need to be added: ForgeOS keeps the remainder.");
+    }
+    const byEmail = new Map(current.map((p) => [p.email, p]));
+    const proposedEmails = new Set(proposed.map((p) => p.email));
+    const unchanged = live.length === proposed.length && proposed.every((n) => {
+      const o = byEmail.get(n.email);
+      return o && o.status === "accepted" && o.pct === n.pct && o.role === n.role && o.role_label === (labelFor(n) || "Custom");
+    });
+    if (unchanged) throw new HttpError(400, "Nothing changed.");
+
+    const position = current.reduce((m, p) => Math.max(m, p.position), 0) + 1;
+    for (const [i, n] of proposed.entries()) {
+      const o = byEmail.get(n.email);
+      const label = labelFor(n) || "Custom";
+      if (o && o.status === "accepted") {
+        await db().from("fs_split_people").update({ next_pct: n.pct, change: o.pct === n.pct ? "keep" : "update", role: n.role, role_label: label }).eq("id", o.id);
+      } else if (o) {
+        // Someone who left (or declined before) is coming back: reuse their row.
+        await db().from("fs_split_people").update({
+          role: n.role, role_label: label, pct: n.pct, next_pct: n.pct, change: "add",
+          whop_override_id: null, whop_status: "not_started", whop_error: null,
+        }).eq("id", o.id);
+      } else {
+        const { error } = await db().from("fs_split_people").insert({
+          split_id: split.id, position: position + i, role: n.role, role_label: label, email: n.email,
+          pct: n.pct, next_pct: n.pct, change: "add", status: "draft",
+        });
+        if (error) throw error;
+      }
+    }
+    for (const o of live) if (!proposedEmails.has(o.email)) {
+      await db().from("fs_split_people").update({ change: "remove", next_pct: null }).eq("id", o.id);
+    }
+    const nextForgeos = forgeosPct(proposed);
+    await db().from("fs_splits").update({ status: "changing", next_forgeos_pct: nextForgeos, updated_at: new Date().toISOString() }).eq("id", split.id);
+    await logEvent({ split_id: split.id, actor: me, action: "change.proposed", detail: { people: proposed.map((p) => ({ email: p.email, pct: p.pct })), forgeos_pct: nextForgeos } });
+
+    const fresh = { ...split, status: "changing", next_forgeos_pct: nextForgeos };
+    const all = await loadPeople(split.id);
+    for (const p of all) if (p.change && p.change !== "remove") await invitePerson(fresh, p, all, me, true);
+    return { ok: true };
+  }
+
+  if (action === "cancel_change") {
+    const split = await loadSplit(String(body.id || ""));
+    if (split.status !== "changing") throw new HttpError(409, "No change is waiting.");
+    const people = await loadPeople(split.id);
+    const voters = people.filter((p) => p.change && p.change !== "remove");
+    if (voters.length && voters.every((p) => p.change_answer === "accepted")) {
+      throw new HttpError(409, "Everyone already accepted. Tap Retry to finish it on Whop.");
+    }
+    // Nothing on Whop moves before everyone accepts, so cancelling only tidies our rows.
+    for (const p of people) {
+      if (p.change === "add") {
+        if (p.removed_at) {
+          await db().from("fs_split_people").update({ status: "removed", change: null, next_pct: null, change_answer: null, invite_token_hash: null }).eq("id", p.id);
+        } else if (p.whop_status !== "done") {
+          await db().from("fs_split_people").delete().eq("id", p.id);
+        }
+      } else if (p.change) {
+        await db().from("fs_split_people").update({ change: null, next_pct: null, change_answer: null, invite_token_hash: null, invite_expires_at: null }).eq("id", p.id);
+      }
+    }
+    await db().from("fs_splits").update({ status: split.first_sale_at ? "locked" : "active", next_forgeos_pct: null, updated_at: new Date().toISOString() }).eq("id", split.id);
+    await logEvent({ split_id: split.id, actor: me, action: "change.cancelled" });
+    return { ok: true };
+  }
+
+  if (action === "remove_person") {
+    const { data: row } = await db().from("fs_split_people").select(PERSON_COLS).eq("id", String(body.person_id || "")).maybeSingle();
+    if (!row) throw new HttpError(404, "Person not found.");
+    const p = row as Person;
+    const split = await loadSplit(p.split_id);
+    if (!["active", "locked"].includes(split.status)) throw new HttpError(409, "Finish or cancel the pending change first.");
+    if (p.status !== "accepted") throw new HttpError(409, "They aren't on the live split.");
+    // Their future share stops on Whop; sales already made keep their snapshot,
+    // so past earnings stay. Nobody else's % changes: ForgeOS takes the freed share.
+    try {
+      await stopOverride(split.id, p, me);
+    } catch (e) {
+      throw new HttpError(502, e instanceof WhopError ? `Whop: ${e.message}` : "Couldn't stop their share on Whop. Try again.");
+    }
+    const now = new Date().toISOString();
+    await db().from("fs_split_people").update({ status: "removed", removed_at: now, whop_status: "archived", whop_error: null }).eq("id", p.id);
+    const forgeos = Math.min(100, split.forgeos_pct + p.pct);
+    await db().from("fs_splits").update({ forgeos_pct: forgeos, updated_at: now }).eq("id", split.id);
+    await logEvent({ split_id: split.id, person_id: p.id, actor: me, action: "person.removed", detail: { email: p.email, pct: p.pct, forgeos_pct: forgeos } });
+    return { ok: true };
   }
 
   throw new HttpError(400, "Unknown action.");
